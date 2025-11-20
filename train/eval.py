@@ -23,8 +23,8 @@ from extern.hf.processing_prismatic import PrismaticImageProcessor, PrismaticPro
 # from model.load_model import OpenFly
 # from model.vision_backbone import DinoSigLIPViTBackbone
 # from model.llm_backbone import LLaMa2LLMBackbone
-from llava.model.action_tokenizer import ActionTokenizer
-from llava.model import *
+# from llava.model.action_tokenizer import ActionTokenizer
+# from llava.model import *
 
 import os
 os.environ['HF_ENDPOINT'] = 'https://hf-mirror.com'
@@ -655,12 +655,10 @@ def flatten_state_dict(model_state_dicts):
 
 
 def main():
-    # eval_info = "../configs/airsim16_entries.json"
-    # eval_info = "../configs/env_airsim_18.json"
+
     # eval_info = "../configs/eval_test.json"
-    # eval_info = "../configs/eval_test_ue.json"
     # eval_info = "../configs/eval_test2.json"
-    eval_info = "../configs/eval_test3.json"
+    eval_info = "../configs/eval_test_airsim_4.json"
     # eval_info = "../configs/eval_test4.json"
 
     f = open(eval_info, 'r')
@@ -668,39 +666,34 @@ def main():
     f.close()
     
     # Load model
-    # model_name_or_path="/mnt/sda/wgz/bri_fine/openvla-7b+bridge_orig+b8+lr-0.0005+lora-r32+dropout-0.0--image_aug"
-    # model_name_or_path="/home/weiguanzhao/openvla-7b"
-    # model_name_or_path="/home/weiguanzhao/OpenFly2/openfly-agent-7b"
-    # model_name_or_path="/mnt/sdc/weiguanzhao/openfly-agent-7b"
-    # processor = AutoProcessor.from_pretrained(model_name_or_path)
-    # policy = AutoModelForVision2Seq.from_pretrained(
-    #     model_name_or_path,
-    #     attn_implementation="flash_attention_2",  # [Optional] Requires `flash_attn`
-    #     torch_dtype=torch.bfloat16,
-    #     low_cpu_mem_usage=True,
-    #     trust_remote_code=True,
-    # ).to("cuda:0")
-
-    model_path = "/mnt/sdc/weiguanzhao/navila-llama3-8b-8f"  # 你的模型路径
-    # model_path = "/mnt/sdc/weiguanzhao/navila-finetune/runs/navila-llama3-8b-8f+vln_mix+b1+lr-0.0005+lora-r32+dropout-0.0--image_aug"  # 你的模型路径
-    # model_path = "/mnt/sdc/weiguanzhao/navila-finetune/runs/navila-llama3-8b-8f+vln_mix+b4+lr-0.0005+lora-r32+dropout-0.0--image_aug"  # 你的模型路径
-    # model_path = "/mnt/sdc/weiguanzhao/navila-finetune/runs/navila-llama3-8b-8f+vln_mix+b2+lr-1e-05+lora-r16+dropout-0.05"
-
-    config = LlavaLlamaConfig.from_pretrained(model_path, resume=False)
-    if getattr(config, "resume_path", None) is not None:
-        config.resume_path = model_path
-
-    model = LlavaLlamaModel(
-        config=config,
-        attn_implementation="flash_attention_2",
-        # model_max_length=4096,
-        model_max_length=2048,
+    model_name_or_path="/mnt/sdc/weiguanzhao/openfly-agent-7b"
+    processor = AutoProcessor.from_pretrained(model_name_or_path)
+    policy = AutoModelForVision2Seq.from_pretrained(
+        model_name_or_path,
+        attn_implementation="flash_attention_2",  # [Optional] Requires `flash_attn`
+        torch_dtype=torch.bfloat16,
+        low_cpu_mem_usage=True,
+        trust_remote_code=True,
     ).to("cuda:0")
 
-    processor = MultiModalProcessor(model)
-    #
-    norm_stats = None
-    action_tokenizer = ActionTokenizer(model.tokenizer)
+    # model_path = "/mnt/sdc/weiguanzhao/navila-llama3-8b-8f"  # 你的模型路径
+    # model_path = "/mnt/sdc/weiguanzhao/navila-finetune/runs/navila-llama3-8b-8f+vln_mix+b2+lr-1e-05+lora-r16+dropout-0.05"
+
+    # config = LlavaLlamaConfig.from_pretrained(model_path, resume=False)
+    # if getattr(config, "resume_path", None) is not None:
+    #     config.resume_path = model_path
+
+    # model = LlavaLlamaModel(
+    #     config=config,
+    #     attn_implementation="flash_attention_2",
+    #     model_max_length=4096,
+    #     model_max_length=2048,
+    # ).to("cuda:0")
+
+    # processor = MultiModalProcessor(model)
+    # #
+    # norm_stats = None
+    # action_tokenizer = ActionTokenizer(model.tokenizer)
 
 
     # 自己训练的 pt 模型导入
@@ -708,8 +701,8 @@ def main():
     if os.path.isfile(dataset_statistics_path):
         with open(dataset_statistics_path, "r") as f:
             norm_stats = json.load(f)
-        # policy.norm_stats = norm_stats
-        model.norm_stats = norm_stats
+        policy.norm_stats = norm_stats
+        # model.norm_stats = norm_stats
 
     # vision_backbone = DinoSigLIPViTBackbone(
     #     image_resize_strategy="resize-naive",
@@ -824,8 +817,8 @@ def main():
                     image = raw_image
                     
                     image_list.append(image)
-                    # model_action = get_action(policy, processor, image_list, text, acts, if_his=True, his_step=2)
-                    model_action = get_action3(model, processor, image_list, text, norm_stats, action_tokenizer, acts, if_his=True, his_step=2)
+                    model_action = get_action(policy, processor, image_list, text, acts, if_his=True, his_step=2)
+                    # model_action = get_action3(model, processor, image_list, text, norm_stats, action_tokenizer, acts, if_his=True, his_step=2)
                     # model_action = get_action2(policy, image_list, text, acts, if_his=True, his_step=2)
                     # model_action = get_action3(policy, processor, image_list, text, acts, if_his=True, his_step=2)
                     acts.append(model_action)
