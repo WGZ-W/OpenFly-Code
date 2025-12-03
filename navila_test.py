@@ -94,10 +94,10 @@ class MultiModalProcessor:
 
 
 
-model_path = "/mnt/sdc/weiguanzhao/navila-llama3-8b-8f"
+# model_path = "/mnt/sdc/weiguanzhao/navila-llama3-8b-8f"
 # model_path = "/mnt/sdc/weiguanzhao/navila-finetune/runs/navila-llama3-8b-8f+vln_mix+b2+lr-1e-05+lora-r16+dropout-0.05"
 # model_path = "/mnt/sdc/weiguanzhao/navila-finetune/runs/navila-llama3-8b-8f+vln_mix+b1+lr-0.0005+lora-r32+dropout-0.0--image_aug"  # 你的模型路径
-# model_path: str = "/mnt/sdc/weiguanzhao/navila-finetune/runs/navila-llama3-8b-8f+vln_mix+b2+lr-1e-05+lora-r16+dropout-0.05"
+model_path: str = "/mnt/sdc/weiguanzhao/navila-finetune/runs/navila-llama3-8b-8f+vln_mix+b2+lr-1e-05+lora-r16+dropout-0.05"
 config = LlavaLlamaConfig.from_pretrained(model_path, resume=False)
 if getattr(config, "resume_path", None) is not None:
     config.resume_path = model_path
@@ -108,7 +108,7 @@ model = LlavaLlamaModel(
         model_max_length=2048,
 ).to("cuda:0")
 
-processor = MultiModalProcessor(model)
+# processor = MultiModalProcessor(model)
 
 norm_stats = None
 action_tokenizer = ActionTokenizer(model.tokenizer)
@@ -152,26 +152,28 @@ print(f"Total parameters: {total_params:,}, Trainable: {trainable_params:,}")
 #
 image1 = Image.fromarray(cv2.imread("example.png"))
 image2 = Image.fromarray(cv2.imread("example2.jpg"))
-text = "Take off, go straight pass the river"
+# text = "Take off, go straight pass the river"
+text = "Hello world"
 
-inputs1 = processor(image1, text, return_tensors="pt")
-inputs2 = processor(image2, text, return_tensors="pt")
-inputs1 = {k: v.to(model.device) for k, v in inputs1.items()}
-inputs2 = {k: v.to(model.device) for k, v in inputs2.items()}
+# inputs1 = processor(image1, text, return_tensors="pt")
+# inputs2 = processor(image2, text, return_tensors="pt")
+# inputs1 = {k: v.to(model.device) for k, v in inputs1.items()}
+# inputs2 = {k: v.to(model.device) for k, v in inputs2.items()}
 
 
-action1 = model.predict_action(**inputs1,
+action1 = model.predict_action(image1, text,
                               norm_stats=norm_stats,
+                              tokenizer=model.tokenizer,
                               action_tokenizer=action_tokenizer,
                               unnorm_key="vlnv1")
-action2 = model.predict_action(**inputs2,
-                              norm_stats=norm_stats,
-                              action_tokenizer=action_tokenizer,
-                              unnorm_key="vlnv1")
+# action2 = model.predict_action(**inputs2,
+#                               norm_stats=norm_stats,
+#                               action_tokenizer=action_tokenizer,
+#                               unnorm_key="vlnv1")
 # print(prompt)
 # inputs = processor(prompt, [image, image, image]).to("cuda:0", dtype=torch.bfloat16)
 # # inputs = processor(prompt, image).to("cuda:0", dtype=torch.bfloat16)
 # # action = model.predict_action(**inputs, unnorm_key="vln_norm", do_sample=False)
 # action = model.predict_action(**inputs, unnorm_key="vlnv1", do_sample=False)
 print(action1)
-print(action2)
+# print(action2)

@@ -122,8 +122,8 @@ class PaddedCollatorForActionPrediction:
     def __call__(self, instances: Sequence[Dict[str, torch.Tensor]]) -> Dict[str, torch.Tensor]:
         input_ids, labels = tuple([instance[key] for instance in instances] for key in ("input_ids", "labels"))
         pixel_values = [instance["pixel_values"] for instance in instances]
-        cur_imgs = [instance["cur_img"] for instance in instances]
-        language = [instance["language"] for instance in instances]
+        # cur_imgs = [instance["cur_img"] for instance in instances]
+        # language = [instance["language"] for instance in instances]
 
         if "dataset_name" in instances[0]:
             dataset_names = [instance["dataset_name"] for instance in instances]
@@ -143,21 +143,21 @@ class PaddedCollatorForActionPrediction:
         attention_mask = input_ids.ne(self.pad_token_id)
 
         # [Contract] For VLA Training =>> No "Unimodal" Data!
-        assert all([pv is not None for pv in pixel_values]), "Invalid VLA Example with `pixel_values = None`!"
+        # assert all([pv is not None for pv in pixel_values]), "Invalid VLA Example with `pixel_values = None`!"
 
         # Stack all `cur_img` --> depending on type (torch.Tensor, or Dict[str, torch.Tensor]) & presence of None
-        if isinstance(cur_imgs[0], torch.Tensor):
-            cur_imgs = torch.stack(cur_imgs)
+        # if isinstance(cur_imgs[0], torch.Tensor):
+        #     cur_imgs = torch.stack(cur_imgs)
 
         # Stack all `pixel_values` --> depending on type is torch.Tensor or Dict[str, torch.Tensor]
-        if isinstance(pixel_values[0], torch.Tensor):
-            pixel_values = torch.stack(pixel_values)
-        elif isinstance(pixel_values[0], dict):
-            pixel_values = {
-                k: torch.stack([pixel_values[idx][k] for idx in range(len(input_ids))]) for k in pixel_values[0]
-            }
-        else:
-            raise ValueError(f"Unsupported `pixel_values` type = {type(pixel_values)}")
+        # if isinstance(pixel_values[0], torch.Tensor):
+        #     pixel_values = torch.stack(pixel_values)
+        # elif isinstance(pixel_values[0], dict):
+        #     pixel_values = {
+        #         k: torch.stack([pixel_values[idx][k] for idx in range(len(input_ids))]) for k in pixel_values[0]
+        #     }
+        # else:
+        #     raise ValueError(f"Unsupported `pixel_values` type = {type(pixel_values)}")
 
         # output = dict(
         #     pixel_values=pixel_values,
@@ -168,8 +168,8 @@ class PaddedCollatorForActionPrediction:
 
         output = dict(
             pixel_values=pixel_values,
-            cur_img=cur_imgs,
-            language=language,
+            # cur_img=cur_imgs,
+            # language=language,
             input_ids=input_ids,
             attention_mask=attention_mask,
             labels=labels,

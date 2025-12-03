@@ -17,7 +17,7 @@ from functools import partial
 from PIL import Image
 from model import DinoSigLIPImageTransform
 from torch.utils.data import Dataset, IterableDataset
-from transformers import PreTrainedTokenizerBase
+from transformers import PreTrainedTokenizerBase, SiglipImageProcessor
 import tensorflow as tf
 import tensorflow_datasets as tfds
 import json
@@ -40,6 +40,7 @@ from model.overwatch import initialize_overwatch
 from torchvision.transforms import Compose, Resize, ToTensor, Normalize, CenterCrop
 import torchvision.transforms
 from torch import tensor
+from model.prompt_llama3 import Llama3ChatPromptBuilder
 
 overwatch = initialize_overwatch(__name__)
 
@@ -710,19 +711,22 @@ def get_oxe_dataset_kwargs_and_weights(
 class RLDSBatchTransform:
     action_tokenizer: ActionTokenizer
     base_tokenizer: PreTrainedTokenizerBase
-    image_transform: DinoSigLIPImageTransform
+    # image_transform: DinoSigLIPImageTransform
     predict_stop_token: bool = True
 
     def __call__(self, rlds_batch: Dict[str, Any]) -> Dict[str, Any]:
         """Converts a RLDS batch to the format expected by the OpenVLA collator/models."""
         dataset_name, action = rlds_batch["dataset_name"], rlds_batch["action"][0]
         img_cur = Image.fromarray(rlds_batch["observation"]["image_primary"][0])
-        img_past1 = Image.fromarray(rlds_batch["observation"]["image_secondary"][0])
-        img_past2 = Image.fromarray(rlds_batch["observation"]["image_wrist"][0])
+        # img_past1 = Image.fromarray(rlds_batch["observation"]["image_secondary"][0])
+        # img_past2 = Image.fromarray(rlds_batch["observation"]["image_wrist"][0])
         lang = rlds_batch["task"]["language_instruction"].decode().lower()
 
         # Construct Chat-based Prompt =>> Input is default query + language instruction, output are the action tokens
+        # 根据 tokenizer 类型选择合适的 PromptBuilder
+
         prompt_builder = LLaMa2ChatPromptBuilder("prismatic")
+
         conversation = [
             {"from": "human", "value": f"What action should the robot take to {lang}?"},
             {"from": "gpt", "value": self.action_tokenizer(action)},
@@ -738,31 +742,34 @@ class RLDSBatchTransform:
         #   =>> IMPORTANT :: IF WE'RE USING HF LLM.forward(..., labels=labels), SHIFTING HAPPENS _INSIDE_ MODEL!
         input_ids, labels = torch.tensor(input_ids), torch.tensor(labels)
 
-        # 处理当前帧
-        image_transformer2 = Compose(
-            [
-                Resize(size=(224, 224), interpolation=torchvision.transforms.InterpolationMode.BICUBIC,
-                       max_size=None, antialias=True),
-                CenterCrop(size=(224, 224)),
-                ToTensor(),
-                Normalize(mean=tensor([0.5000, 0.5000, 0.5000]), std=tensor([0.5000, 0.5000, 0.5000]))
-            ]
-        )
-        cur_img = image_transformer2(img_cur)
+        pixel_values = None
 
+        # 处理当前帧
+        # image_transformer2 = Compose(
+        #     [
+        #         Resize(size=(224, 224), interpolation=torchvision.transforms.InterpolationMode.BICUBIC,
+        #                max_size=None, antialias=True),
+        #         CenterCrop(size=(224, 224)),
+        #         ToTensor(),
+        #         Normalize(mean=tensor([0.5000, 0.5000, 0.5000]), std=tensor([0.5000, 0.5000, 0.5000]))
+        #     ]
+        # )
+        # cur_img = image_transformer2(img_cur)
         #
-        tr_img_cur, tr_pst1, tr_pst2 = self.image_transform(img_cur), self.image_transform(img_past1), self.image_transform(img_past2)# , self.image_transform(img_past3),
+        # #
+        # tr_img_cur, tr_pst1, tr_pst2 = self.image_transform(img_cur), self.image_transform(img_past1), self.image_transform(img_past2)# , self.image_transform(img_past3),
 
         # Train ...
-        pixel_values = {
-                k: torch.cat(
-                      (tr_img_cur[k], tr_pst1[k], tr_pst2[k]), dim=0  # , tr_pst3[k]
-                )
-                for k in tr_img_cur.keys()
-            }
+        # pixel_values = {
+        #         k: torch.cat(
+        #               (tr_img_cur[k], tr_pst1[k], tr_pst2[k]), dim=0  # , tr_pst3[k]
+        #         )
+        #         for k in tr_img_cur.keys()
+        #     }
 
         # Finetune ...
         # pixel_values = tr_img_cur
+        # pixel_values = self.image_processor(img_cur, return_tensors="pt").pixel_values
             
         # [CRITICAL] We do not want to take the loss for anything but the predicted action tokens!
         labels[: -(len(action) + 1)] = IGNORE_INDEX
@@ -771,8 +778,9 @@ class RLDSBatchTransform:
 
         # return dict(pixel_values=pixel_values, input_ids=input_ids, labels=labels, dataset_name=dataset_name)
         # 添加文本，用来 Mamba 处理
-        return dict(pixel_values=pixel_values, language=lang, cur_img=cur_img,
-                        input_ids=input_ids, labels=labels, dataset_name=dataset_name)
+        return dict(pixel_values=pixel_values, labels=labels, input_ids=input_ids)
+        # return dict(pixel_values=pixel_values, language=lang, cur_img=cur_img,
+        #                 input_ids=input_ids, labels=labels, dataset_name=dataset_name)
 
 
 class RLDSDataset(IterableDataset):

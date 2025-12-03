@@ -22,12 +22,14 @@ from typing import List, Optional, Tuple, Union, Dict
 import numpy as np
 import torch
 from PIL.Image import Image
-from transformers import AutoConfig, AutoModel, PretrainedConfig, PreTrainedModel, LlamaTokenizerFast
+from transformers import AutoConfig, AutoModel, PretrainedConfig, PreTrainedModel, LlamaTokenizerFast, LlamaTokenizer, \
+    PreTrainedTokenizerFast
 from transformers.modeling_outputs import CausalLMOutputWithPast
 
 from llava.model.loss import soft_cross_entropy
 
 from llava.train.utils import calculate_loss_weight
+from train.model.prompt_llama3 import Llama3ChatPromptBuilder
 from ..configuration_llava import LlavaConfig
 from ..llava_arch import LlavaMetaForCausalLM, LlavaMetaModel
 from llava.model.prompt_llama2 import LLaMa2ChatPromptBuilder
@@ -103,7 +105,7 @@ class LlavaLlamaModel(LlavaMetaModel, LlavaMetaForCausalLM, PreTrainedModel):
     def forward(
         self,
         input_ids: torch.LongTensor = None,
-        images: Optional[torch.FloatTensor] = None,
+        pixel_values: Optional[torch.FloatTensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
         past_key_values: Optional[List[torch.FloatTensor]] = None,
@@ -122,7 +124,7 @@ class LlavaLlamaModel(LlavaMetaModel, LlavaMetaForCausalLM, PreTrainedModel):
         # Handle Inference (leverage cache, short-circuit on just LLM forward)
         if input_ids.shape[1] == 1 and past_key_values is not None:
             # We're leveraging the cache, so just redirect to `self.llm_backbone` with `input_ids` and `past_key_values`
-            output = self.llm_backbone(
+            output = self.get_llm()(
                 input_ids=input_ids,
                 attention_mask=None,
                 position_ids=None,
@@ -136,7 +138,7 @@ class LlavaLlamaModel(LlavaMetaModel, LlavaMetaForCausalLM, PreTrainedModel):
             )
             return output
 
-        elif input_ids.shape[1] == 1 or images is None:
+        elif input_ids.shape[1] == 1 or pixel_values is None:
             raise RuntimeError("Invalid `forward()` call!")
 
         # Handle Multimodal Indices is None --> pretend like the batch is fully multimodal (always image + text)!
@@ -161,9 +163,9 @@ class LlavaLlamaModel(LlavaMetaModel, LlavaMetaForCausalLM, PreTrainedModel):
         # Run Visual Feature Extraction
         # with torch.set_grad_enabled(self.vision_backbone_requires_grad):
         with torch.set_grad_enabled(False):
-            # patch_features = self.get_vision_tower()(images[multimodal_indices])
+            # patch_features = self.get_vision_tower()(pixel_values[multimodal_indices])
 
-            multimodal_images = images[multimodal_indices]
+            multimodal_images = pixel_values[multimodal_indices]
             # 如果有多余的维度，移除它
             if multimodal_images.dim() == 5 and multimodal_images.size(1) == 1:
                 multimodal_images = multimodal_images.squeeze(1)
@@ -302,14 +304,53 @@ class LlavaLlamaModel(LlavaMetaModel, LlavaMetaForCausalLM, PreTrainedModel):
             return_dict=return_dict,
         )
 
+    # === GenerationMixin Methods ===
+    def prepare_inputs_for_generation(
+            self,
+            input_ids: Optional[torch.Tensor] = None,
+            past_key_values: Optional[List[torch.FloatTensor]] = None,
+            inputs_embeds: Optional[torch.FloatTensor] = None,
+            pixel_values: Optional[torch.FloatTensor] = None,
+            attention_mask: Optional[torch.Tensor] = None,
+            **kwargs: str,
+    ) -> Dict[str, torch.Tensor]:
+        """Borrowed from `LlamaForCausalLM` and simplified for batch size = 1; mirrors original PrismaticVLM logic."""
+        if ((input_ids is not None) and (input_ids.shape[0] > 1)) or (
+                (inputs_embeds is not None) and (inputs_embeds.shape[0] > 1)
+        ):
+            raise ValueError("Generation with batch size > 1 is not currently supported!")
+
+        # Handle `past_key_values` (cache) =>> assume `input_ids` just has unprocessed tokens
+        if past_key_values is not None:
+            input_ids = input_ids[:, -1:]
+
+        # If `input_embeds` are passed, we only want to use them in the 1st generation step
+        if inputs_embeds is not None and past_key_values is None:
+            model_inputs = {"input_embeds": inputs_embeds}
+        else:
+            model_inputs = {"input_ids": input_ids}
+
+        # Make sure `pixel_values` are preserved in `model_inputs`
+        model_inputs.update(
+            {
+                "attention_mask": attention_mask,
+                "pixel_values": pixel_values,
+                "past_key_values": past_key_values,
+                "use_cache": kwargs.get("use_cache"),
+            }
+        )
+
+        return model_inputs
+
+
     @torch.inference_mode()
     def predict_action(
             # self, image: Image, instruction: str, unnorm_key: Optional[str] = None, **kwargs: str
             self,
-            input_ids,
-            pixel_values,
-            attention_mask,
-            norm_stats = None,
+            image: Image,
+            instruction: str,
+            norm_stats,
+            tokenizer,
             action_tokenizer = None,
             unnorm_key: Optional[str] = None,
             **kwargs: str
@@ -325,43 +366,57 @@ class LlavaLlamaModel(LlavaMetaModel, LlavaMetaForCausalLM, PreTrainedModel):
         @return Unnormalized (continuous) action vector --> end-effector deltas.
         """
 
-        # image_transform, tokenizer = self.vision_backbone.image_transform, self.llm_backbone.tokenizer
-        #
-        # # Build VLA Prompt
-        # prompt_builder = self.get_prompt_builder()
-        # prompt_builder.add_turn(role="human", message=f"What action should the robot take to {instruction.lower()}?")
-        # prompt_text = prompt_builder.get_prompt()
-        #
-        # # Prepare Inputs
-        # input_ids = tokenizer(prompt_text, truncation=True, return_tensors="pt").input_ids.to(self.device)
-        # if isinstance(tokenizer, LlamaTokenizerFast):
-        #     # Note: We need to add this special empty token ('') after the colon (':') token in "ASSISTANT:"
-        #     #       in order for the predictions to match the training configuration and be accurate.
-        #     input_ids = torch.cat(
-        #         (input_ids, torch.unsqueeze(torch.Tensor([29871]).long(), dim=0).to(self.device)), dim=1
-        #     )
-        # else:
-        #     raise ValueError(f"Unsupported `tokenizer` type = {type(tokenizer)}")
+        # Build VLA Prompt
+        # Construct Chat-based Prompt =>> Input is default query + language instruction, output are the action tokens
+        # 根据 tokenizer 类型选择合适的 PromptBuilder
+        if hasattr(tokenizer, 'vocab_size') and self.tokenizer.vocab_size == 128000:
+            prompt_builder = Llama3ChatPromptBuilder("prismatic")
+        else:
+            # 原来的 Llama2 tokenizer
+            prompt_builder = LLaMa2ChatPromptBuilder("prismatic")
+
+        prompt_builder.add_turn(role="human",
+                                message=f"What action should the robot take to {instruction.lower()}?")
+        prompt_text = prompt_builder.get_prompt()
+
+        # Prepare Inputs
+        input_ids = tokenizer(prompt_text, truncation=True, return_tensors="pt").input_ids.to(self.device)
+        if isinstance(tokenizer, (LlamaTokenizerFast, PreTrainedTokenizerFast)):
+            # 检查是否是 Llama3
+            if hasattr(tokenizer, 'vocab_size') and tokenizer.vocab_size == 128000:
+                # if not hasattr(tokenizer, 'bos_token') or tokenizer.bos_token is None:
+                #     tokenizer.bos_token = "<|begin_of_text|>"
+                # if not hasattr(tokenizer, 'bos_token_id') or tokenizer.bos_token_id is None:
+                #     tokenizer.bos_token_id = tokenizer.convert_tokens_to_ids("<|begin_of_text|>")
+                #
+                #     # 同样确保 EOS token 设置正确
+                # if not hasattr(tokenizer, 'eos_token') or tokenizer.eos_token is None:
+                #     tokenizer.eos_token = "<|eot_id|>"
+                # if not hasattr(tokenizer, 'eos_token_id') or tokenizer.eos_token_id is None:
+                #     tokenizer.eos_token_id = tokenizer.convert_tokens_to_ids("<|eot_id|>")
+                # Llama3 通常不需要额外添加特殊 token，因为对话格式已经包含了
+                # 如果需要添加，使用 Llama3 的特殊 token
+                # assistant_start_token_id = tokenizer.convert_tokens_to_ids("<|start_header_id|>")
+                # 或者直接使用 token ID
+                # input_ids = torch.cat((input_ids, torch.unsqueeze(torch.Tensor([assistant_start_token_id]).long(), dim=0).to(self.device)), dim=1)
+                pass  # Llama3 通常不需要额外处理
+            else:
+                # 原来的 Llama2 处理逻辑
+                input_ids = torch.cat(
+                    (input_ids, torch.unsqueeze(torch.Tensor([29871]).long(), dim=0).to(self.device)), dim=1
+                )
+        else:
+            raise ValueError(f"Unsupported `tokenizer` type = {type(tokenizer)}")
 
         # Preprocess Image
-        # pixel_values = image_transform(image)
-        # if isinstance(image, list):
-        #     if not image:
-        #         raise ValueError("Image list is empty.")
-        #     transformed = [image_transform(img) for img in image]
-        #     pixel_values = {
-        #         k: torch.cat([t[k] for t in transformed], dim=0)
-        #         for k in transformed[0].keys()
-        #     }
-        # else:
-        #     pixel_values = image_transform(image)
-        #
-        # if isinstance(pixel_values, torch.Tensor):
-        #     pixel_values = pixel_values[None, ...].to(self.device)
-        # elif isinstance(pixel_values, dict):
-        #     pixel_values = {k: v[None, ...].to(self.device) for k, v in pixel_values.items()}
-        # else:
-        #     raise ValueError(f"Unsupported `pixel_values` type = {type(pixel_values)}")
+        image_processor   = self.get_vision_tower().image_processor
+        pixel_values = image_processor(image, return_tensors="pt")["pixel_values"]
+
+        if isinstance(pixel_values, torch.Tensor):
+            pixel_values = pixel_values.to(self.device)
+        else:
+            raise ValueError(f"Unsupported `pixel_values` type = {type(pixel_values)}")
+
 
         # Invoke super().generate --> taps into `GenerationMixin` which (redirects) to `forward()`
         # autocast_dtype = self.llm_backbone.half_precision_dtype
@@ -370,11 +425,12 @@ class LlavaLlamaModel(LlavaMetaModel, LlavaMetaForCausalLM, PreTrainedModel):
             generated_ids = super().generate(
                 input_ids=input_ids,  # Shape: [1, seq]
                 # pixel_values=pixel_values,  # Shape: [1, 3, res, res] or Dict[str, ...]
-                images=pixel_values,
+                pixel_values=pixel_values,
                 # attention_mask=attention_mask,
                 max_new_tokens=self.get_action_dim(norm_stats, unnorm_key),
-                do_sample=True,
+                do_sample=False,
                 temperature=0.7,
+                bos_token_id=tokenizer.bos_token_id,
                 **kwargs
             )
             # fmt: on

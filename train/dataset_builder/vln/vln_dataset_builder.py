@@ -38,8 +38,8 @@ class Builder(tfds.core.GeneratorBasedBuilder):
                         'image_1': tfds.features.Image(shape=(224, 224, 3), encoding_format='png'),
                         'image_2': tfds.features.Image(shape=(224, 224, 3), encoding_format='png'),
                         'image_3': tfds.features.Image(shape=(224, 224, 3), encoding_format='png'),
-                        'images': tfds.features.Sequence(
-                            tfds.features.Image(shape=(224, 224, 3), encoding_format='png'))
+                        # 'images': tfds.features.Sequence(
+                        #     tfds.features.Image(shape=(224, 224, 3), encoding_format='png'))
                     },
                     'is_first': tfds.features.Scalar(dtype=tf.bool),
                     'discount': tfds.features.Scalar(dtype=tf.float32),
@@ -127,7 +127,7 @@ class Builder(tfds.core.GeneratorBasedBuilder):
             total_steps = len(actions)
             steps = []
             
-            actions_mapped = [action_map[str(item)] for item in data_dict["actions"][:-2]]
+            actions_mapped = [action_dict[str(item)] for item in data_dict["actions"][:-2]]
             for index in range(1, total_steps):
                 historys.append(history_recorder(actions_mapped[:index]))
             historys.append(historys[-1])
@@ -172,7 +172,7 @@ class Builder(tfds.core.GeneratorBasedBuilder):
                     image_2 = image_array[-2]
                     image_3 = image_array[-3]
 
-                images = [image_array[i] for i in range(idx - 1)]
+                # images = [image_array[i] for i in range(idx - 1)]
 
                 steps.append(
                     {
@@ -185,7 +185,7 @@ class Builder(tfds.core.GeneratorBasedBuilder):
                           'image_1': image_1,
                           'image_2': image_2,
                           'image_3': image_3,
-                          'images': images,
+                          # 'images': images,
                       },
                       'is_first': True if idx == 0 else False,
                       'discount': 1.0,

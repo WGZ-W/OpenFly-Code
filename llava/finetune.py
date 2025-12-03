@@ -43,6 +43,7 @@ from accelerate import Accelerator
 
 from llava.model.builder import load_pretrained_model
 from llava.mm_utils import get_model_name_from_path
+from llava.training_monitor import TrainingMonitor
 
 import wandb
 # from prismatic.models.backbones.llm.prompting import PurePromptBuilder, VicunaV15ChatPromptBuilder
@@ -61,6 +62,10 @@ from llava.dataset import save_dataset_statistics
 # Sane Defaults
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 os.environ["WANDB_MODE"] = "disabled"
+
+# 优化数据加载
+os.environ['CUDA_LAUNCH_BLOCKING'] = '1'  # 更好的错误信息
+os.environ['PYTORCH_CUDA_ALLOC_CONF'] = 'expandable_segments:True'
 
 
 # # === Utilities ===
@@ -102,24 +107,31 @@ class FinetuneConfig:
     adapter_tmp_dir: Path = Path("/mnt/sdc/weiguanzhao/navila-finetune/adapter-tmp")
 
     # Fine-tuning Parameters
-    batch_size: int = 4                                            # Fine-tuning batch size
+    batch_size: int = 2                                            # Fine-tuning batch size
     # batch_size: int = 16                                            # Fine-tuning batch size
     max_steps: int = 200_000                                        # Max number of fine-tuning steps
     save_steps: int = 5000                                          # Interval for checkpoint saving
     # save_steps: int = 5000                                          # Interval for checkpoint saving
     learning_rate: float = 5e-4                                     # Fine-tuning learning rate
+    learning_rate: float = 1e-5                                     # Fine-tuning learning rate
     grad_accumulation_steps: int = 1                                # Gradient accumulation steps
     image_aug: bool = True                                          # Whether to train with image augmentations
-    shuffle_buffer_size: int = 50_000                               # Dataloader shuffle buffer size (can reduce if OOM)
+    image_aug: bool = False                                          # Whether to train with image augmentations
+    shuffle_buffer_size: int = 10_000                               # Dataloader shuffle buffer size (can reduce if OOM)
     # shuffle_buffer_size: int = 100_000                            # Dataloader shuffle buffer size (can reduce if OOM)
     save_latest_checkpoint_only: bool = True                        # Whether to save only one checkpoint per run and
                                                                     #   continually overwrite the latest checkpoint
                                                                     #   (If False, saves all checkpoints)
 
+    resume_from_checkpoint: str = False
+
     # LoRA Arguments
     use_lora: bool = True                                           # Whether to use LoRA fine-tuning
-    lora_rank: int = 32                                             # Rank of LoRA weight matrix
-    lora_dropout: float = 0.0                                       # Dropout applied to LoRA weights
+    lora_rank: int = 16                                             # Rank of LoRA weight matrix
+    # lora_rank: int = 32                                             # Rank of LoRA weight matrix
+    # lora_dropout: float = 0.0                                       # Dropout applied to LoRA weights
+    lora_dropout: float = 0.05                                       # Dropout applied to LoRA weights
+    weight_decay = 0.01
     use_quantization: bool = False                                  # Whether to 4-bit quantize VLA for LoRA fine-tuning
                                                                     #   => CAUTION: Reduces memory but hurts performance
 
@@ -129,6 +141,7 @@ class FinetuneConfig:
     run_id_note: Optional[str] = None                               # Extra note for logging, Weights & Biases
 
     # fmt: on
+
 
 
 @draccus.wrap()
@@ -144,14 +157,10 @@ def finetune(cfg: FinetuneConfig) -> None:
     world_size = dist.get_world_size()
     torch.cuda.set_device(local_rank)
     device = torch.device(f"cuda:{local_rank}")
-
-    # distributed_state = PartialState()  # ???
-    # local_rank = distributed_state.local_process_index
+    # local_rank = 0
     # device = torch.device(f"cuda:{local_rank}")
 
-    # torch.cuda.set_device(local_rank)
     torch.cuda.empty_cache()
-    # torch.cuda.set_device(device_id := distributed_state.local_process_index)
 
 
     # Configure Unique Experiment ID & Log Directory
@@ -173,13 +182,6 @@ def finetune(cfg: FinetuneConfig) -> None:
     run_dir, adapter_dir = cfg.run_root_dir / exp_id, cfg.adapter_tmp_dir / exp_id
     os.makedirs(run_dir, exist_ok=True)
 
-    # Quantization Config =>> only if LoRA fine-tuning
-    quantization_config = None
-    if cfg.use_quantization:
-        assert cfg.use_lora, "Quantized training only supported for LoRA fine-tuning!"
-        quantization_config = BitsAndBytesConfig(
-            load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_quant_type="nf4"
-        )
 
     config = LlavaLlamaConfig.from_pretrained(cfg.vla_path, resume=False)
     config.model_dtype = torch.bfloat16
@@ -191,69 +193,44 @@ def finetune(cfg: FinetuneConfig) -> None:
         config=config,
         attn_implementation="flash_attention_2",
         model_max_length=4096,
-    )
+        # model_max_length=2048,
+    ).to(device)
 
     # model.gradient_checkpointing_enable()
 
+    # Create Action Tokenizer and Image Processor
+    tokenizer = model.tokenizer
+    action_tokenizer = ActionTokenizer(tokenizer)
+    image_processor = model.get_vision_tower().image_processor
 
-    # 获取模型名称
-    # model_name = get_model_name_from_path(cfg.vla_path)
-    #
-    # # 加载 tokenizer、模型和图像处理器
-    # tokenizer, model, image_processor, context_len = load_pretrained_model(
-    #     model_path=cfg.vla_path,
-    #     model_base=None,
-    #     model_name=model_name,
-    #     device_map=None,
-    #     torch_dtype=torch.bfloat16,
-    # )
 
-    # 移动到设备
-    model = model.to(device)
-
-    # Register OpenVLA model to HF Auto Classes (not needed if the model is on HF Hub)
-    # AutoConfig.register("openvla", OpenVLAConfig)
-    # AutoImageProcessor.register(OpenVLAConfig, PrismaticImageProcessor)
-    # AutoProcessor.register(OpenVLAConfig, PrismaticProcessor)
-    # AutoModelForVision2Seq.register(OpenVLAConfig, OpenVLAForActionPrediction)
-    #
-    # # Load OpenVLA Processor and Model using HF AutoClasses
-    # processor = AutoProcessor.from_pretrained(cfg.vla_path, trust_remote_code=True)
-    # vla = AutoModelForVision2Seq.from_pretrained(
-    #     cfg.vla_path,
-    #     torch_dtype=torch.bfloat16,
-    #     quantization_config=quantization_config,
-    #     low_cpu_mem_usage=True,
-    #     trust_remote_code=True,
-    # )
-
-    # Device Placement =>> note that BitsAndBytes automatically handles for quantized training
-    if cfg.use_quantization:
-        vla = prepare_model_for_kbit_training(model)
-    # else:
-    #     vla = model
-        # vla = model.to(device)
 
     # [LoRA] Wrap Model w/ PEFT `LoraConfig` =>> by default we set `target_modules=all-linear`
-    if cfg.use_lora:
+    if cfg.resume_from_checkpoint:
+        model = PeftModel.from_pretrained(model, adapter_dir, is_trainable=True)
+        model.train()
+        print("Resuming from checkpoint")
+        model.print_trainable_parameters()
+    elif cfg.use_lora:
         lora_config = LoraConfig(
             r=cfg.lora_rank,
             lora_alpha=min(cfg.lora_rank, 16),
             lora_dropout=cfg.lora_dropout,
             # target_modules="all-linear",
+            # target_modules=[
+            #     "q_proj", "k_proj", "v_proj", "o_proj",
+            #     "gate_proj", "up_proj", "down_proj"
+            # ],
             target_modules=[
                 "q_proj", "k_proj", "v_proj", "o_proj",
-                "gate_proj", "up_proj", "down_proj"
             ],
             init_lora_weights="gaussian",
         )
-        # vla = get_peft_model(vla, lora_config)
-        # vla.print_trainable_parameters()
         model = get_peft_model(model, lora_config)
         model.print_trainable_parameters()
 
     # Wrap VLA in PyTorch DDP Wrapper for Multi-GPU Training
-    vla = DDP(
+    model = DDP(
         model,
         device_ids=[local_rank],
         # output_device=local_rank,
@@ -264,34 +241,19 @@ def finetune(cfg: FinetuneConfig) -> None:
 
 
     # Create Optimizer =>> note that we default to a simple constant learning rate!
-    trainable_params = [param for param in vla.parameters() if param.requires_grad]
-    optimizer = AdamW(trainable_params, lr=cfg.learning_rate)
+    trainable_params = [param for param in model.parameters() if param.requires_grad]
+    if local_rank == 0:
+        print("Trainable Params: ", len(trainable_params))
+    optimizer = AdamW(trainable_params, lr=cfg.learning_rate, weight_decay=cfg.weight_decay)
 
-    # Create Action Tokenizer
-    action_tokenizer = ActionTokenizer(model.tokenizer)
-
-    # Load Fine-tuning Dataset =>> note that we use an RLDS-formatted dataset following Open X-Embodiment by default.
-    #   =>> If you want to use a non-RLDS dataset (e.g., a standard PyTorch Dataset) see the following commented block.
-    #   =>> Note that our training code does not loop over epochs because the RLDS loader does this implicitly; if using
-    #       your own Dataset, make sure to add the appropriate logic to the training loop!
-    #
-    # ---
-    # from prismatic.vla.datasets import DummyDataset
-    #
-    # vla_dataset = DummyDataset(
-    #     action_tokenizer,
-    #     processor.tokenizer,
-    #     image_transform=processor.image_processor.apply_transform,
-    #     prompt_builder_fn=PurePromptBuilder if "v01" not in cfg.vla_path else VicunaV15ChatPromptBuilder,
-    # )
-    # ---
     batch_transform = RLDSBatchTransform(
         action_tokenizer,
-        model.tokenizer,
-        image_processor=model.get_vision_tower().image_processor,
+        tokenizer,
+        image_processor=image_processor,
         # image_transform=image_processor.apply_transform,
         # prompt_builder_fn=PurePromptBuilder if "v01" not in cfg.vla_path else VicunaV15ChatPromptBuilder,
     )
+
     vla_dataset = RLDSDataset(
         cfg.data_root_dir,
         cfg.dataset_name,
@@ -300,54 +262,48 @@ def finetune(cfg: FinetuneConfig) -> None:
         resize_resolution=tuple([384, 384]),
         shuffle_buffer_size=cfg.shuffle_buffer_size,
         image_aug=cfg.image_aug,
+        train=True,
     )
 
+    if local_rank == 0:
+        print(f"The size of the dataset is {len(vla_dataset)}")
 
-    # 使用分布式采样器
-    # from torch.utils.data.distributed import DistributedSampler
-    # sampler = DistributedSampler(
-    #     vla_dataset,
-    #     num_replicas=world_size,
-    #     rank=local_rank,
-    #     shuffle=True
-    # )
 
-    # [Important] Save Dataset Statistics =>> used to de-normalize actions for inference!
-    # [Important] Save Dataset Statistics
-    # if accelerator.is_main_process: # 使用accelerator的API
-    # if distributed_state.is_main_process:
     if local_rank == 0:
         save_dataset_statistics(vla_dataset.dataset_statistics, run_dir)
 
     # Create Collator and DataLoader
     collator = PaddedCollatorForActionPrediction(
-        model.tokenizer.model_max_length, model.tokenizer.pad_token_id, padding_side="right"
+        tokenizer.model_max_length, tokenizer.pad_token_id, padding_side="right"
     )
+
     dataloader = DataLoader(
         vla_dataset,
         batch_size=cfg.batch_size,
         sampler=None,
         collate_fn=collator,
+        pin_memory=False,
         num_workers=0,  # Important =>> Set to 0 if using RLDS; TFDS rolls its own parallelism!
     )
 
-    # 使用accelerator准备所有组件
-    # vla, optimizer, dataloader = accelerator.prepare(vla, optimizer, dataloader)
-
-    # Initialize Logging =>> W&B
-    # if accelerator.is_main_process:
-    # if distributed_state.is_main_process:
     if local_rank == 0:
         wandb.init(entity=cfg.wandb_entity, project=cfg.wandb_project, name=f"ft+{exp_id}")
 
     # Deque to store recent train metrics (used for computing smoothened metrics for gradient accumulation)
-    recent_losses = deque(maxlen=cfg.grad_accumulation_steps)
-    recent_action_accuracies = deque(maxlen=cfg.grad_accumulation_steps)
-    recent_l1_losses = deque(maxlen=cfg.grad_accumulation_steps)
+    # recent_losses = deque(maxlen=cfg.grad_accumulation_steps)
+    # recent_action_accuracies = deque(maxlen=cfg.grad_accumulation_steps)
+    # recent_l1_losses = deque(maxlen=cfg.grad_accumulation_steps)
+    recent_losses = deque(maxlen=100)
+    recent_action_accuracies = deque(maxlen=100)
+    recent_l1_losses = deque(maxlen=100)
 
     # Train!
     with tqdm.tqdm(total=cfg.max_steps, leave=False) as progress:
-        vla.train()
+
+        # 创建监控器
+        monitor = TrainingMonitor(log_interval=10)
+
+        model.train()
         optimizer.zero_grad()
         for batch_idx, batch in enumerate(dataloader):
             # 移动数据到设备
@@ -356,12 +312,11 @@ def finetune(cfg: FinetuneConfig) -> None:
             batch["pixel_values"] = batch["pixel_values"].to(torch.bfloat16)
 
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                output: CausalLMOutputWithPast = vla(
+                output: CausalLMOutputWithPast = model(
                     input_ids=batch["input_ids"],
                     attention_mask=batch["attention_mask"],
                     images=batch["pixel_values"],
                     labels=batch["labels"],
-                    # labels=batch["labels"],
                 )
                 loss = output.loss
 
@@ -371,6 +326,9 @@ def finetune(cfg: FinetuneConfig) -> None:
             # Backward pass
             normalized_loss.backward()
 
+            # 梯度裁剪（重要！）
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+
             # Compute Accuracy and L1 Loss for Logging
             # action_logits = output.logits[:, vla.module.vision_backbone.featurizer.patch_embed.num_patches : -1]
 
@@ -379,6 +337,8 @@ def finetune(cfg: FinetuneConfig) -> None:
             action_preds = action_logits.argmax(dim=2)
 
             action_gt = batch["labels"][:, 1:].to(action_preds.device)
+            print(f"action_gt:{action_gt}")
+            print(f"action_preds:{action_preds}")
             mask = action_gt > action_tokenizer.action_token_begin_idx
 
             # Compute Accuracy
@@ -409,6 +369,9 @@ def finetune(cfg: FinetuneConfig) -> None:
             smoothened_action_accuracy = sum(recent_action_accuracies) / len(recent_action_accuracies)
             smoothened_l1_loss = sum(recent_l1_losses) / len(recent_l1_losses)
 
+            # 记录到监控器
+            monitor.record_step(smoothened_loss, smoothened_action_accuracy, smoothened_l1_loss, gradient_step_idx)
+
             # Push Metrics to W&B (every 10 gradient steps)
             # if accelerator.is_main_process and gradient_step_idx % 10 == 0:
             # if distributed_state.is_main_process and gradient_step_idx % 10 == 0:
@@ -426,6 +389,7 @@ def finetune(cfg: FinetuneConfig) -> None:
             if (batch_idx + 1) % cfg.grad_accumulation_steps == 0:
                 optimizer.step()
                 optimizer.zero_grad()
+                torch.cuda.empty_cache()
                 progress.update()
 
 
@@ -450,7 +414,7 @@ def finetune(cfg: FinetuneConfig) -> None:
                     # tokenizer.save_pretrained(run_dir)
                     # vla.config.save_pretrained(run_dir)
                     # vla.save_pretrained(run_dir, state_dict=vla.state_dict())
-                    vla.module.save_pretrained(save_dir)
+                    model.module.save_pretrained(save_dir)
                     # unwrapped_model.save_pretrained(save_dir)
 
                 # Wait for processor and adapter weights to be saved by main process
@@ -469,6 +433,7 @@ def finetune(cfg: FinetuneConfig) -> None:
                         config=config,
                         attn_implementation="flash_attention_2",
                         model_max_length=4096,
+                        # model_max_length=2048,
                     )
                     # base_vla = AutoModelForVision2Seq.from_pretrained(
                     #     cfg.vla_path, torch_dtype=torch.bfloat16, low_cpu_mem_usage=True, trust_remote_code=True
@@ -506,6 +471,9 @@ def finetune(cfg: FinetuneConfig) -> None:
             if gradient_step_idx == cfg.max_steps:
                 print(f"Max step {cfg.max_steps} reached! Stopping training...")
                 break
+
+        # 训练结束报告
+        monitor.plot_metrics(save_path="training_metrics.png")
 
 
 if __name__ == "__main__":

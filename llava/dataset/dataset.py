@@ -720,9 +720,9 @@ class RLDSBatchTransform:
         """Converts a RLDS batch to the format expected by the OpenVLA collator/models."""
         dataset_name, action = rlds_batch["dataset_name"], rlds_batch["action"][0]
         img_cur = Image.fromarray(rlds_batch["observation"]["image_primary"][0])
-        img_past1 = Image.fromarray(rlds_batch["observation"]["image_secondary"][0])
-        img_past2 = Image.fromarray(rlds_batch["observation"]["image_wrist"][0])
-        lang = rlds_batch["task"]["language_instruction"].decode().lower()
+        # img_past1 = Image.fromarray(rlds_batch["observation"]["image_secondary"][0])
+        # img_past2 = Image.fromarray(rlds_batch["observation"]["image_wrist"][0])
+        # lang = rlds_batch["task"]["language_instruction"].decode().lower()
 
         # Construct Chat-based Prompt =>> Input is default query + language instruction, output are the action tokens
         prompt_builder = LLaMa2ChatPromptBuilder("prismatic")
@@ -778,9 +778,10 @@ class RLDSBatchTransform:
         # return dict(pixel_values=pixel_values, input_ids=input_ids, labels=labels, dataset_name=dataset_name)
         # 添加文本，用来 Mamba 处理
         # return dict(pixel_values=pixel_values, language=lang, cur_img=cur_img,
-        return dict(pixel_values=pixel_values, language=lang,
-                    input_ids=input_ids, labels=labels,
-                    dataset_name=dataset_name)
+        return dict(images=pixel_values, labels=labels, input_ids=input_ids)
+        # return dict(pixel_values=pixel_values, language=lang,
+        #             input_ids=input_ids, labels=labels,
+        #             dataset_name=dataset_name)
 
 
 class RLDSDataset(IterableDataset):

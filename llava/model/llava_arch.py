@@ -818,123 +818,30 @@ class LlavaMetaForCausalLM(ABC):
         )
 
     @torch.inference_mode()
-    def generate(
-        self,
-        input_ids: Optional[torch.FloatTensor] = None,
-        images: Optional[torch.FloatTensor] = None,
-        attention_mask: Optional[torch.LongTensor] = None,
-        **generation_kwargs,
-    ):
-        if images is not None:
-            (_, _, attention_mask, _, inputs_embeds, _) = self.prepare_inputs_labels_for_multimodal(
-                input_ids, None, attention_mask, None, None, images
-            )
-        else:
-            inputs_embeds = self.get_input_embeddings()(input_ids)
-        inputs_embeds = inputs_embeds.to(self.dtype)
+    # def generate(
+    #     self,
+    #     input_ids: Optional[torch.FloatTensor] = None,
+    #     images: Optional[torch.FloatTensor] = None,
+    #     attention_mask: Optional[torch.LongTensor] = None,
+    #     **generation_kwargs,
+    # ):
+    #     if images is not None:
+    #         (_, _, attention_mask, _, inputs_embeds, _) = self.prepare_inputs_labels_for_multimodal(
+    #             input_ids, None, attention_mask, None, None, images
+    #         )
+    #     else:
+    #         inputs_embeds = self.get_input_embeddings()(input_ids)
+    #     inputs_embeds = inputs_embeds.to(self.dtype)
+    #
+    #
+    #
+    #     outputs = self.llm.generate(
+    #         inputs_embeds=inputs_embeds,
+    #         attention_mask=attention_mask,
+    #         **generation_kwargs)
+    #     return outputs
 
-        # # 注册钩子来监控内部状态
-        # activation_stats = {}
-        #
-        # def register_hooks(module):
-        #     hooks = []
-        #
-        #     def forward_hook(name):
-        #         def hook(module, input, output):
-        #             # 监控激活值
-        #             if isinstance(output, torch.Tensor):
-        #                 activation_stats[name] = {
-        #                     'mean': output.mean().item(),
-        #                     'std': output.std().item(),
-        #                     'max': output.max().item(),
-        #                     'min': output.min().item(),
-        #                     'has_nan': torch.isnan(output).any().item(),
-        #                     'has_inf': torch.isinf(output).any().item(),
-        #                 }
-        #                 # 如果检测到异常，打印详细信息
-        #                 if activation_stats[name]['has_nan'] or activation_stats[name]['has_inf']:
-        #                     print(f" 异常检测在 {name}:")
-        #                     print(f"   形状: {output.shape}")
-        #                     print(f"   范围: [{output.min().item():.6f}, {output.max().item():.6f}]")
-        #                     if activation_stats[name]['has_nan']:
-        #                         nan_count = torch.isnan(output).sum().item()
-        #                         print(f"   NaN数量: {nan_count}")
-        #                     if activation_stats[name]['has_inf']:
-        #                         inf_count = torch.isinf(output).sum().item()
-        #                         print(f"   Inf数量: {inf_count}")
-        #
-        #         return hook
-        #
-        #     # 为关键层注册钩子
-        #     if hasattr(module, 'q_proj'):
-        #         hooks.append(module.q_proj.register_forward_hook(forward_hook('q_proj')))
-        #     if hasattr(module, 'v_proj'):
-        #         hooks.append(module.v_proj.register_forward_hook(forward_hook('v_proj')))
-        #     if hasattr(module, 'o_proj'):
-        #         hooks.append(module.o_proj.register_forward_hook(forward_hook('o_proj')))
-        #     if hasattr(module, 'gate_proj'):
-        #         hooks.append(module.gate_proj.register_forward_hook(forward_hook('gate_proj')))
-        #
-        #     return hooks
-        #
-        # # 注册监控钩子
-        # hooks = []
-        # for name, module in self.llm.named_modules():
-        #     if any(key in name for key in ['layers.0', 'layers.5', 'layers.10', 'layers.20', 'lm_head']):
-        #         hooks.extend(register_hooks(module))
-        #
-        # try:
-        #     outputs = self.llm.generate(
-        #         inputs_embeds=inputs_embeds,
-        #         attention_mask=attention_mask,
-        #         **generation_kwargs
-        #     )
-        #
-        #     # 打印监控结果
-        #     print("=== 模型内部状态监控报告 ===")
-        #     for name, stats in activation_stats.items():
-        #         print(f"{name}: mean={stats['mean']:.6f}, std={stats['std']:.6f}, "
-        #               f"range=[{stats['min']:.6f}, {stats['max']:.6f}], "
-        #               f"nan={stats['has_nan']}, inf={stats['has_inf']}")
-        #
-        #     return outputs
-        #
-        # except RuntimeError as e:
-        #     print("=== 错误发生时的模型状态 ===")
-        #     for name, stats in activation_stats.items():
-        #         if stats['has_nan'] or stats['has_inf']:
-        #             print(f"有问题的层: {name}")
-        #             print(f"   统计: {stats}")
-        #
-        #     # 移除钩子
-        #     for hook in hooks:
-        #         hook.remove()
-        #
-        #     raise e
 
-        # 检查输入是否存在数值问题
-        # self._validate_inputs(inputs_embeds, attention_mask)
-
-        outputs = self.llm.generate(
-            inputs_embeds=inputs_embeds,
-            attention_mask=attention_mask,
-            **generation_kwargs)
-        return outputs
-
-    def _validate_inputs(self, inputs_embeds, attention_mask):
-        """验证输入是否存在数值问题"""
-        if torch.isnan(inputs_embeds).any():
-            print("警告: inputs_embeds 包含 NaN，进行修复")
-            inputs_embeds = torch.nan_to_num(inputs_embeds, nan=0.0)
-
-        if torch.isinf(inputs_embeds).any():
-            print("警告: inputs_embeds 包含 Inf，进行修复")
-            inputs_embeds = torch.nan_to_num(inputs_embeds, posinf=1.0, neginf=-1.0)
-
-        if attention_mask is not None:
-            # 确保attention_mask是整数类型
-            if not attention_mask.dtype in [torch.int32, torch.int64]:
-                attention_mask = attention_mask.long()
 
     @torch.inference_mode()
     # def generate(self, input_ids, images, **kwargs: str) -> str:

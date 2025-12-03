@@ -14,7 +14,7 @@ from model.action_tokenizer import ActionTokenizer
 from model.vision_backbone import DinoSigLIPViTBackbone, DinoSigLIPImageTransform
 from model.llm_backbone import LLaMa2LLMBackbone
 from transformers.modeling_outputs import CausalLMOutputWithPast
-from model.mamba_backbone import MambaBackbone, MambaTextEncoder, VMambaTiny, HMSS
+# from model.mamba_backbone import MambaBackbone, MambaTextEncoder, VMambaTiny, HMSS
 from model.prismatic import FusedMLPProjector
 
 
@@ -39,7 +39,7 @@ class OpenFly(PrismaticVLM):
     @torch.inference_mode()
     def predict_action(
         # self, image: Image, instruction: str, unnorm_key: Optional[str] = None, **kwargs: str
-        self, image: List[Image]|None, instruction: str, unnorm_key: Optional[str] = None, **kwargs: str
+        self, image: Union[List[Image.Image], None], instruction: str, unnorm_key: Optional[str] = None, **kwargs: str
     ) -> np.ndarray:
         """
         Core function for VLA inference; maps input image and task instruction to continuous action (de-tokenizes).
@@ -150,11 +150,11 @@ class OpenFly2(OpenFly):
     def __init__(
         self,
         *args,
-        mamba_backbone: MambaBackbone,
+        # mamba_backbone: MambaBackbone,
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
-        self.mamba_backbone = mamba_backbone
+        # self.mamba_backbone = mamba_backbone
 
         # Set Module Keys =>> used in Checkpoint Saving / Model Loading
         self.all_module_keys = ["vision_backbone", "llm_backbone", "projector", "mamba_backbone"]
@@ -367,7 +367,7 @@ class OpenFly2(OpenFly):
             model_id: str,
             vision_backbone: DinoSigLIPViTBackbone,
             llm_backbone: LLaMa2LLMBackbone,
-            mamba_backbone: MambaBackbone,
+            # mamba_backbone: MambaBackbone,
             enable_mixed_precision_training: bool = True,
             arch_specifier: str = "gelu-mlp",
             freeze_weights: bool = True,
@@ -378,7 +378,7 @@ class OpenFly2(OpenFly):
             model_id,
             vision_backbone,
             llm_backbone,
-            mamba_backbone=mamba_backbone,
+            # mamba_backbone=mamba_backbone,
             enable_mixed_precision_training=enable_mixed_precision_training,
             arch_specifier=arch_specifier,
             **kwargs,
@@ -412,7 +412,7 @@ class OpenFly2(OpenFly):
 
     @torch.inference_mode()
     def predict_action(
-            self, image: List[Image]|None, instruction: str, unnorm_key: Optional[str] = None, **kwargs: str
+            self, image: Union[List[Image.Image], None], instruction: str, unnorm_key: Optional[str] = None, **kwargs: str
     ) -> np.ndarray:
         """
         Core function for VLA inference; maps input image and task instruction to continuous action (de-tokenizes).
@@ -694,7 +694,7 @@ def load_vla2(
     # Create Action Tokenizer
     action_tokenizer = ActionTokenizer(tokenizer)
 
-    mamba_backbone = MambaBackbone()
+    # mamba_backbone = MambaBackbone()
 
 
     # Load VLM using `from_pretrained` (clobbers HF syntax... eventually should reconcile)

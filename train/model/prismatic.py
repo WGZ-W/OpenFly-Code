@@ -24,7 +24,7 @@ from torch.distributed.fsdp.wrap import _module_wrap_policy, _or_policy
 from transformers import GenerationMixin, PretrainedConfig
 from transformers.modeling_outputs import CausalLMOutputWithPast
 
-from model.llm_backbone import LLaMa2LLMBackbone
+# from model.llm_backbone import LLaMa2LLMBackbone
 from model.vision_backbone import DinoSigLIPViTBackbone, DinoSigLIPImageTransform
 from model.overwatch import initialize_overwatch
 

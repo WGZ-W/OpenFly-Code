@@ -35,77 +35,6 @@ AutoImageProcessor.register(OpenFlyConfig, PrismaticImageProcessor)
 AutoProcessor.register(OpenFlyConfig, PrismaticProcessor)
 AutoModelForVision2Seq.register(OpenFlyConfig, OpenVLAForActionPrediction)
 
-class MultiModalProcessor:
-    """
-    多模态处理器，包含图像处理器和文本tokenizer
-    """
-
-    def __init__(self,
-                 model,
-                 max_length: int = 2048,
-                 **kwargs):
-        """
-        初始化处理器
-
-        Args:
-            image_processor_name: 图像处理器名称或路径
-            tokenizer_name: tokenizer名称或路径
-            max_length: 文本最大长度
-            **kwargs: 其他参数
-        """
-        self.image_processor = model.get_vision_tower().image_processor
-        self.tokenizer = model.tokenizer
-        self.max_length = max_length
-
-        # 如果tokenizer没有pad token，设置一个
-        if self.tokenizer.pad_token is None:
-            self.tokenizer.pad_token = self.tokenizer.eos_token or '[PAD]'
-
-    def __call__(self,
-                 images: Union[Image.Image, List[Image.Image], torch.Tensor],
-                 texts: Union[str, List[str]] = None,
-                 padding: bool = True,
-                 truncation: bool = True,
-                 return_tensors: str = "pt"):
-        """
-        处理多模态输入
-
-        Args:
-            images: 单张图像或图像列表
-            texts: 单个文本或文本列表
-            padding: 是否填充
-            truncation: 是否截断
-            return_tensors: 返回的张量类型
-
-        Returns:
-            包含处理结果的字典
-        """
-        # 处理图像
-        pixel_values = self.image_processor(
-            images,
-            return_tensors=return_tensors
-        )['pixel_values']
-
-        # 处理文本（如果提供）
-        inputs = self.tokenizer(
-            texts,
-            max_length=self.max_length,
-            padding=padding,
-            truncation=truncation,
-            return_tensors=return_tensors
-        )
-
-        input_ids = inputs["input_ids"]
-        attention_mask = inputs["attention_mask"]
-
-        # 合并结果
-        return dict(input_ids=input_ids,
-                    pixel_values=pixel_values,
-                    attention_mask=attention_mask)
-
-
-
-
 
 
 def kill_env_process(keyword):
@@ -658,7 +587,8 @@ def main():
 
     # eval_info = "../configs/eval_test.json"
     # eval_info = "../configs/eval_test2.json"
-    eval_info = "../configs/eval_test_airsim_4.json"
+    # eval_info = "../configs/eval_test_airsim_4.json"
+    eval_info = "../configs/eval.json"
     # eval_info = "../configs/eval_test4.json"
 
     f = open(eval_info, 'r')

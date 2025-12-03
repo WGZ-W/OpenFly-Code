@@ -17,7 +17,7 @@ from transformers.modeling_outputs import CausalLMOutputWithPast
 
 
 from model.base_prompter import PromptBuilder
-from model.prompt_llama2 import LLaMa2ChatPromptBuilder
+# from model.prompt_llama2 import LLaMa2ChatPromptBuilder
 
 class LLaMa2LLMBackbone(nn.Module):
     def __init__(
